@@ -1,0 +1,11 @@
+import { chromium } from "playwright-core";
+const b = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--use-gl=swiftshader", "--enable-unsafe-swiftshader"] });
+const page = await (await b.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
+await page.goto("file:///workspace/hueforge/frame/v4/HueForge_and_Laser_Engraving_Frame_Creator.html");
+await page.waitForFunction(() => window.__lastResult, null, { timeout: 120000 });
+console.log(JSON.stringify(await page.evaluate(() => { const u = document.querySelector("#u_mm").getBoundingClientRect(), w = document.querySelector("#p_panel_w").getBoundingClientRect(), h = document.querySelector("header").getBoundingClientRect(); return { uTop: u.top, headerBottom: h.bottom, uBottom: u.bottom, widthTop: w.top }; })));
+await page.click("#u_in"); await page.waitForTimeout(300);
+await page.screenshot({ path: "screens/ui_units_left.png" });
+await page.reload(); await page.waitForFunction(() => window.__lastResult);
+console.log("persist after reload:", await page.evaluate(() => [window.__hf.unit, document.querySelector("#u_in").className]));
+await b.close();

@@ -1,7 +1,7 @@
-import re
-b=open('/tmp/wasm/bundle.js').read()
-n=len(re.findall(r'</script', b, re.I)); b=re.sub(r'</(script)', r'<\\/\1', b, flags=re.I)
-t=open('/tmp/wasm/app/template.html').read()
-out=t.replace('/*__BUNDLE__*/', b)
-open('/workspace/hueforge/frame/share/HueForge_Frame_Maker.html','w').write(out)
-print('escaped', n, 'size MB', round(len(out)/1e6,2))
+# Assembles the single-file app from the esbuild bundle. build_app.sh in this folder runs the whole pipeline (see BUILD.md); this is the same final step.
+import re, subprocess
+subprocess.check_call(['python3', '../shrink_wasm.py', 'bundle.js'])  # gzip the embedded WASM
+b = open('bundle.js').read()
+b = re.sub(r'</(script)', r'<\\/\1', b, flags=re.I)
+out = open('app/template.html').read().replace('/*__BUNDLE__*/', b)
+open('HueForge_and_Laser_Engraving_Frame_Creator.html', 'w').write(out)
