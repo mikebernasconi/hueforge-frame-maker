@@ -1,35 +1,58 @@
 import { chromium } from "playwright-core";
 import fs from "fs";
-const url = "file:///workspace/hueforge/frame/share/HueForge_Frame_Maker.html";
+const url = process.env.APP_URL || "file:///workspace/hueforge/frame/v4/HueForge_and_Laser_Engraving_Frame_Creator.html";
+const OUT = process.env.OUT_DIR || "/workspace/hueforge/frame/v4/out_test", SCR = process.env.SCR_DIR || "/workspace/hueforge/frame/v4/screens";
 const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--use-gl=swiftshader", "--enable-unsafe-swiftshader"] });
-const ctx = await browser.newContext({ acceptDownloads: true, viewport: { width: 1400, height: 900 }, offline: true });
+const ctx = await browser.newContext({ acceptDownloads: true, viewport: { width: 1500, height: 950 }, offline: true });
 const page = await ctx.newPage();
 const errs = []; page.on("pageerror", e => errs.push(String(e))); page.on("console", m => { if (m.type() === "error") errs.push(m.text()); });
-const requests = []; page.on("request", r => { if (!r.url().startsWith("file:") && !r.url().startsWith("blob:") && !r.url().startsWith("data:")) requests.push(r.url()); });
-const t0 = Date.now();
-await page.goto(url);
+const ext = []; page.on("request", r => { if (!/^(file|blob|data):/.test(r.url())) ext.push(r.url()); });
+const t0 = Date.now(); await page.goto(url);
 await page.waitForFunction(() => window.__lastResult, null, { timeout: 120000 });
-console.log("first generate after load:", Date.now() - t0, "ms", JSON.stringify(await page.evaluate(() => window.__lastResult)));
-console.log("status:", await page.textContent("#status"));
-await page.screenshot({ path: "/workspace/hueforge/frame/share/screenshot_133x200.png" });
+console.log("title:", await page.title());
+console.log("first generate:", Date.now() - t0, "ms", JSON.stringify(await page.evaluate(() => window.__lastResult)));
 const dl = async (sel, path) => { const [d] = await Promise.all([page.waitForEvent("download"), page.click(sel)]); await d.saveAs(path); return d.suggestedFilename(); };
-console.log("downloaded", await dl("#dl_stl", "/tmp/cz/web_133.33x200.stl"), await dl("#dl_3mf", "/tmp/cz/web_133.33x200.3mf"));
-for (const [w, h] of [[100, 150], [72, 72], [200, 250]]) {
-  await page.fill("#p_panel_w", String(w)); await page.fill("#p_panel_h", String(h));
+const gen = async (label, timeout = 240000) => {
   await page.evaluate(() => window.__lastResult = null);
-  const t1 = Date.now(); await page.click("#gen");
-  await page.waitForFunction(() => window.__lastResult, null, { timeout: 60000 });
-  console.log(w, h, Date.now() - t1, "ms", JSON.stringify(await page.evaluate(() => window.__lastResult)));
-  await dl("#dl_stl", `/tmp/cz/web_${w}x${h}.stl`);
-  if (w === 72) await page.screenshot({ path: "/workspace/hueforge/frame/share/screenshot_72x72_fallback.png" });
-}
-// stand only + back view
-await page.fill("#p_panel_w", "133.33"); await page.fill("#p_panel_h", "200");
-await page.selectOption("#p_part", "stand_only"); await page.evaluate(() => window.__lastResult = null); await page.click("#gen");
-await page.waitForFunction(() => window.__lastResult); console.log("stand_only", JSON.stringify(await page.evaluate(() => window.__lastResult)));
-await dl("#dl_stl", "/tmp/cz/web_stand.stl");
-await page.selectOption("#p_part", "frame_with_stand"); await page.check("#viewback"); await page.evaluate(() => window.__lastResult = null); await page.click("#gen");
-await page.waitForFunction(() => window.__lastResult); await page.waitForTimeout(500);
-await page.screenshot({ path: "/workspace/hueforge/frame/share/screenshot_back_view.png" });
-console.log("external requests:", requests.length, requests.slice(0, 3)); console.log("page errors:", errs);
+  const t = Date.now(); await page.click("#gen");
+  await page.waitForFunction(() => window.__lastResult, null, { timeout });
+  const r = await page.evaluate(() => window.__lastResult);
+  console.log(label, Date.now() - t, "ms wall", JSON.stringify({ ok: r.ok, tris: r.triangles, secs: r.seconds && +r.seconds.toFixed(1), engine: r.engineSeconds && +r.engineSeconds.toFixed(1), err: r.error, warn: r.warnings }));
+  return r;
+};
+console.log("default files:", await dl("#dl_3mf", `${OUT}/default.3mf`), await dl("#dl_stl", `${OUT}/default.stl`));
+// units
+console.log("units control layout:", JSON.stringify(await page.evaluate(() => { const u = document.querySelector("#u_mm").getBoundingClientRect(), w = document.querySelector("#p_panel_w").getBoundingClientRect(), s = document.querySelector("#side").getBoundingClientRect(), h = document.querySelector("header").getBoundingClientRect(); return { inSide: !!document.querySelector("#side #u_mm"), inHeader: !!document.querySelector("header #u_mm"), aboveInsertWidth: u.bottom < w.top, insideSideX: u.left >= s.left && u.right <= s.right, belowHeader: u.top >= h.bottom, label: document.querySelector(".unitrow").textContent.trim().slice(0, 30) }; })));
+await page.click("#u_in");
+console.log("inch mode: panel_w shows", await page.inputValue("#p_panel_w"), "frac", await page.textContent("#f_panel_w"), "label", (await page.textContent("#row_panel_w label")), "| values().panel_w mm =", await page.evaluate(() => window.__hf.values().panel_w), "border mm =", await page.evaluate(() => window.__hf.values().border));
+console.log("ls:", await page.evaluate(() => localStorage.getItem("hf_unit")));
+await page.fill("#p_panel_w", "5.25"); console.log("typed 5.25 in ->", await page.evaluate(() => window.__hf.values().panel_w), "mm");
+await page.screenshot({ path: `${SCR}/ui_inches.png` });
+await page.evaluate(() => document.querySelector("#side").scrollTop = 0); await page.screenshot({ path: `${SCR}/ui_units_left.png` });
+await page.click("#u_mm"); console.log("back to mm: panel_w =", await page.inputValue("#p_panel_w"));
+await page.reload(); await page.waitForFunction(() => window.__lastResult);
+console.log("after reload unit:", await page.evaluate(() => window.__hf.unit));
+await page.click("#u_in"); await page.reload(); await page.waitForFunction(() => window.__lastResult);
+console.log("after reload with inch saved:", await page.evaluate(() => window.__hf.unit), await page.inputValue("#p_panel_w"));
+await page.click("#u_mm");
+// generate combos
+await gen("150x200 default again");
+await page.selectOption("#p_profile", "ogee"); await page.fill("#p_border", "14"); await page.selectOption("#p_texture", "knurl");
+await gen("133x200 ogee w14 knurl");
+console.log("3mf:", await dl("#dl_3mf", `${OUT}/sample_133x200_ogee_knurl.3mf`));
+await page.screenshot({ path: `${SCR}/ui_ogee_knurl.png` });
+// laser panel in inches: 6 x 8 in birch panel, ogee + wood grain
+await page.click("#u_in");
+await page.selectOption("#p_insert_type", "birch3");
+await page.fill("#p_panel_w", "6"); await page.fill("#p_panel_h", "8");
+await page.selectOption("#p_profile", "ogee"); await page.fill("#p_border", "0.55"); await page.fill("#p_profile_relief", "0.12");
+await page.selectOption("#p_texture", "wood");
+console.log("inch inputs ->", JSON.stringify(await page.evaluate(() => { const v = window.__hf.values(); return { panel_w: v.panel_w, panel_h: v.panel_h, border: v.border, relief: v.profile_relief, texture_depth: v.texture_depth, insert_type: v.insert_type }; })));
+await page.check("#showpanel");
+await gen("6x8 in birch ogee wood");
+console.log("3mf:", await dl("#dl_3mf", `${OUT}/sample_laser_birch3_6x8in_ogee_wood.3mf`));
+console.log("grayed rows:", JSON.stringify(await page.evaluate(() => [...document.querySelectorAll(".row.off")].map(r => r.id))));
+await page.screenshot({ path: `${SCR}/ui_laser_inches_ogee_wood.png` });
+await page.click("#viewcorner"); await page.waitForTimeout(500); await page.screenshot({ path: `${SCR}/ui_corner_closeup.png` });
+console.log("errors:", errs, "external requests:", ext.length);
 await browser.close();
