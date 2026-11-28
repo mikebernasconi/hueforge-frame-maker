@@ -76,7 +76,7 @@ export function meshBounds(m) {
 
 export function toBinaryStl(m) {
   const nt = m.idx.length / 3, out = new ArrayBuffer(84 + nt * 50), dv = new DataView(out);
-  const hdr = "HueForge Floating Frame - binary STL"; for (let i = 0; i < hdr.length; i++) dv.setUint8(i, hdr.charCodeAt(i));
+  const hdr = "HueForge and Laser Engraving Frame Creator - binary STL"; for (let i = 0; i < hdr.length; i++) dv.setUint8(i, hdr.charCodeAt(i));
   dv.setUint32(80, nt, true);
   for (let t = 0; t < nt; t++) {
     const o = 84 + t * 50, V = k => m.idx[3 * t + k] * 3;
@@ -92,34 +92,45 @@ export function toBinaryStl(m) {
 // --- minimal 3MF (zip, stored) ---
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 function crc32(u8) { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
-function zipStore(files) {
+async function deflateRaw(u8) {
+  if (typeof CompressionStream === "undefined") return null;
+  try {
+    const cs = new CompressionStream("deflate-raw"), w = cs.writable.getWriter();
+    w.write(u8); w.close();
+    return new Uint8Array(await new Response(cs.readable).arrayBuffer());
+  } catch (e) { return null; }
+}
+// zip writer: big entries are deflated when the browser can (CompressionStream), otherwise stored
+async function zipStore(files) {
   const enc = new TextEncoder(), chunks = [], central = []; let off = 0;
   for (const [name, data0] of files) {
     const data = typeof data0 === "string" ? enc.encode(data0) : data0, nm = enc.encode(name), crc = crc32(data);
+    let body = data, method = 0;
+    if (data.length > 2000) { const z = await deflateRaw(data); if (z && z.length < data.length) { body = z; method = 8; } }
     const h = new DataView(new ArrayBuffer(30));
-    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(8, 0, true); h.setUint16(10, 0, true); h.setUint16(12, 0x21, true);
-    h.setUint32(14, crc, true); h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, nm.length, true);
-    chunks.push(new Uint8Array(h.buffer), nm, data);
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(8, method, true); h.setUint16(10, 0, true); h.setUint16(12, 0x21, true);
+    h.setUint32(14, crc, true); h.setUint32(18, body.length, true); h.setUint32(22, data.length, true); h.setUint16(26, nm.length, true);
+    chunks.push(new Uint8Array(h.buffer), nm, body);
     const c = new DataView(new ArrayBuffer(46));
-    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(14, 0x21, true);
-    c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true); c.setUint16(28, nm.length, true); c.setUint32(42, off, true);
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(10, method, true); c.setUint16(14, 0x21, true);
+    c.setUint32(16, crc, true); c.setUint32(20, body.length, true); c.setUint32(24, data.length, true); c.setUint16(28, nm.length, true); c.setUint32(42, off, true);
     central.push(new Uint8Array(c.buffer), nm);
-    off += 30 + nm.length + data.length;
+    off += 30 + nm.length + body.length;
   }
   const csize = central.reduce((s, a) => s + a.length, 0), e = new DataView(new ArrayBuffer(22));
   e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, csize, true); e.setUint32(16, off, true);
   const all = [...chunks, ...central, new Uint8Array(e.buffer)], out = new Uint8Array(all.reduce((s, a) => s + a.length, 0));
   let p = 0; for (const a of all) { out.set(a, p); p += a.length; } return out;
 }
-export function to3mf(m, name = "HueForge_Frame", bed = [325, 320]) {
+export async function to3mf(m, name = "HueForge_Frame", bed = [325, 320]) {
   const b = meshBounds(m), tx = bed[0] / 2 - (b.lo[0] + b.hi[0]) / 2, ty = bed[1] / 2 - (b.lo[1] + b.hi[1]) / 2, tz = -b.lo[2];
   const vs = []; for (let i = 0; i < m.verts.length; i += 3) vs.push(`<vertex x="${m.verts[i].toFixed(4)}" y="${m.verts[i+1].toFixed(4)}" z="${m.verts[i+2].toFixed(4)}"/>`);
   const ts = []; for (let i = 0; i < m.idx.length; i += 3) ts.push(`<triangle v1="${m.idx[i]}" v2="${m.idx[i+1]}" v3="${m.idx[i+2]}"/>`);
   const model = `<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">` +
-    `<metadata name="Title">${name}</metadata><metadata name="Designer">Michael Bernasconi</metadata>` +
+    `<metadata name="Title">${name}</metadata><metadata name="Application">HueForge and Laser Engraving Frame Creator</metadata><metadata name="Designer">Michael Bernasconi</metadata>` +
     `<resources><object id="1" name="${name}" type="model"><mesh><vertices>${vs.join("")}</vertices><triangles>${ts.join("")}</triangles></mesh></object></resources>` +
     `<build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 ${tx.toFixed(3)} ${ty.toFixed(3)} ${tz.toFixed(3)}"/></build></model>`;
-  return zipStore([
+  return await zipStore([
     ["[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>`],
     ["_rels/.rels", `<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>`],
     ["3D/3dmodel.model", model]]);
@@ -128,6 +139,6 @@ export function to3mf(m, name = "HueForge_Frame", bed = [325, 320]) {
 export function parseEcho(log) {
   const get = k => { const l = log.find(s => s.includes(k)); return l ? l.replace(/^ECHO:\s*"?/, "").replace(/"$/, "") : null; };
   return { outer: get("FRAME_OUTER_MM="), pocket: get("POCKET_MM="), bay: get("STAND_IN_BAY="), balance: get("BALANCE:"),
-           stand: get("STAND: "), warnings: log.filter(s => /WARNING|NOTE:/.test(s)).map(s => s.replace(/^ECHO:\s*"?/, "").replace(/"$/, "")),
+           stand: get("STAND: "), face: get("FACE: "), panel: get("PANEL_BOX="), warnings: log.filter(s => /WARNING|NOTE:/.test(s)).map(s => s.replace(/^ECHO:\s*"?/, "").replace(/"$/, "")),
            errors: log.filter(s => /^ERROR|Parser error/.test(s)) };
 }
