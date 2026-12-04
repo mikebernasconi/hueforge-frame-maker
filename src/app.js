@@ -3,23 +3,45 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { createOpenSCAD } from "../build/openscad.js";
 import SCAD from "./frame.scad";
-import { parseCustomizer, buildArgs, cleanStl, toBinaryStl, to3mf, meshBounds, parseEcho } from "./core.js";
+import ROUND_SCAD from "./round.scad";
+import OVAL_SCAD from "./oval.scad";
+import { parseCustomizer, buildArgs, cleanStl, toBinaryStl, to3mf, to3mfParts, splitBodies, meshBounds, parseEcho } from "./core.js";
 
 const $ = s => document.querySelector(s);
 const APP = "HueForge and Laser Engraving Frame Creator";
 const tabs = parseCustomizer(SCAD);
+// ---- shape: Rectangle (frame.scad, unchanged) or Round (round.scad). One form; each shape sends only the parameters its .scad knows.
+const roundTabs = parseCustomizer(ROUND_SCAD);
+const RECT_NAMES = new Set(), ROUND_NAMES = new Set(), RP = {};
+tabs.forEach(t => t.params.forEach(p => RECT_NAMES.add(p.name)));
+roundTabs.forEach(t => t.params.forEach(p => { ROUND_NAMES.add(p.name); RP[p.name] = p; }));
+// Oval (oval.scad) reuses the width / height inputs as oval length (horizontal) / oval height (vertical)
+const ovalTabs = parseCustomizer(OVAL_SCAD), OVAL_NAMES = new Set(), OP = {};
+ovalTabs.forEach(t => t.params.forEach(p => { OVAL_NAMES.add(p.name); OP[p.name] = p; }));
+{
+  const first = tabs[0].params, wi = first.findIndex(p => p.name === "panel_w");
+  first.splice(wi, 0, { name: "shape", type: "string", value: "rect", control: "select", tab: tabs[0].name,
+    options: [{ value: "rect", label: "Rectangle" }, { value: "round", label: "Round" }, { value: "oval", label: "Oval" }],
+    desc: "Rectangle takes a width and a height. Round takes one diameter. Oval takes a length (side to side) and a height (top to bottom). Round and Oval get an easel with a snap-in cross piece." });
+  const hi = first.findIndex(p => p.name === "panel_h");
+  first.splice(hi + 1, 0, Object.assign({}, RP.insert_d, { tab: tabs[0].name }));
+}
+const RECT_ONLY = ["panel_w", "panel_h", "corner_r", "gusset"], ROUND_ONLY = ["insert_d"];
+const RECT_PART = tabs[0].params.find(p => p.name === "part").options, ROUND_PART = RP.part.options, OVAL_PART = OP.part.options;
+const shapeNow = () => { const e = document.querySelector("#p_shape"); return e ? e.value : "rect"; };
+const OVAL_LABEL = { panel_w: "Oval length (horizontal)", panel_h: "Oval height (vertical)" };
 const types = {}, defaults = {}, P = {};
 tabs.forEach(t => t.params.forEach(p => { types[p.name] = p.type; defaults[p.name] = p.value; P[p.name] = p; }));
 
 // ---------- units: everything is stored and sent to OpenSCAD in mm; the form can show inches
 const MM_PER_IN = 25.4;
-const LENGTH = new Set(["panel_w", "panel_h", "panel_t", "border", "profile_relief", "texture_depth", "texture_scale", "clearance", "pocket_depth",
+const LENGTH = new Set(["panel_w", "panel_h", "insert_d", "panel_t", "border", "profile_relief", "texture_depth", "texture_scale", "clearance", "pocket_depth",
   "ledge_w", "outer_fillet", "corner_r", "gusset", "stand_cl", "stand_t", "stand_reach", "bay_gap", "tab_t", "tab_w", "tab_neck"]);
 let unit = "mm";
 try { unit = localStorage.getItem("hf_unit") === "in" ? "in" : "mm"; } catch (e) {}
 const isLen = n => LENGTH.has(n);
 const toDisp = mm => unit === "in" ? Number((mm / MM_PER_IN).toFixed(4)) : mm;
-const inchStep = p => (p.name === "panel_w" || p.name === "panel_h") ? 0.01 : p.step < 0.1 ? 0.001 : p.step < 0.5 ? 0.005 : 0.01;
+const inchStep = p => (p.name === "panel_w" || p.name === "panel_h" || p.name === "insert_d") ? 0.01 : p.step < 0.1 ? 0.001 : p.step < 0.5 ? 0.005 : 0.01;
 const dispStep = p => unit === "in" ? inchStep(p) : p.step;
 const rnd = (x, st) => Number((Math.round(x / st) * st).toFixed(4));
 const dispMin = p => unit === "in" ? rnd(Math.floor(p.min / MM_PER_IN / inchStep(p) + 1e-9) * inchStep(p), 0.001) : p.min;
@@ -38,13 +60,13 @@ function convText(t) {            // "3 mm", "(mm)" and "0.12-0.15 mm" in descri
 }
 
 // ---------- form
-const NICE = { panel_w: "Insert width", panel_h: "Insert height", panel_t: "Insert thickness", part: "What to make", insert_type: "Insert type",
+const NICE = { shape: "Frame shape", insert_d: "Insert diameter", panel_w: "Insert width", panel_h: "Insert height", panel_t: "Insert thickness", part: "What to make", insert_type: "Insert type",
   border: "Frame face width", profile: "Molding profile", profile_relief: "Profile relief", texture: "Face texture", texture_depth: "Texture depth",
   texture_scale: "Texture feature size", texture_detail: "Texture detail", clearance: "Clearance per side", pocket_depth: "Glue pocket depth",
   ledge_w: "Glue ledge width", outer_fillet: "Outer edge fillet (Flat only)", corner_r: "Outer corner radius", gusset: "Back corner gussets",
   stand_cl: "Stand clearance per side", stand_lean: "Stand lean (deg)", bay_gap: "Bay gap", tab_t: "Tab thickness", tab_w: "Tab width", tab_neck: "Tab neck width",
   stand_t: "Stand thickness", stand_reach: "Stand foot reach (0 = auto)" };
-const labelOf = p => { const l = NICE[p.name] || p.name.replace(/_/g, " "); return isLen(p.name) ? `${l} (<span class="u">${unit}</span>)` : l; };
+const labelOf = p => { const l = (shapeNow() === "oval" && OVAL_LABEL[p.name]) || NICE[p.name] || p.name.replace(/_/g, " "); return isLen(p.name) ? `${l} (<span class="u">${unit}</span>)` : l; };
 function buildForm() {
   const host = $("#params");
   tabs.forEach((t, ti) => {
@@ -72,6 +94,8 @@ function buildForm() {
   }));
   applyUnits(null); updateDeps();
 }
+const isRound = () => { const e = $("#p_shape"); return !!e && e.value === "round"; };
+const descOf = p => { const s = shapeNow(); return s === "round" && RP[p.name] && p.name !== "insert_d" ? RP[p.name].desc : s === "oval" && OP[p.name] ? OP[p.name].desc : p.desc; };
 function fracUpdate(p) { const f = $(`#f_${p.name}`); if (f) f.textContent = unit === "in" ? fracStr(getMm(p)/MM_PER_IN) : ""; }
 function getMm(p) {
   const el = $(`#p_${p.name}`);
@@ -87,7 +111,7 @@ function applyUnits(old) {
   document.querySelectorAll(".u").forEach(e => e.textContent = unit);
   $("#u_mm").classList.toggle("on", unit === "mm"); $("#u_in").classList.toggle("on", unit === "in");
   tabs.forEach(t => t.params.forEach(p => {
-    const d = $(`#d_${p.name}`); if (d) d.innerHTML = p.desc ? convText(p.desc) : "";
+    const d = $(`#d_${p.name}`); const ds = descOf(p); if (d) d.innerHTML = ds ? convText(ds) : "";
     if (!isLen(p.name) || p.type !== "number") return;
     const r = $(`#r_${p.name}`), n = $(`#p_${p.name}`);
     if (r) { r.min = dispMin(p); r.max = dispMax(p); r.step = dispStep(p); n.min = r.min; n.max = r.max; }
@@ -124,15 +148,39 @@ function updateDeps() {
     row.classList.toggle("off", off); row.querySelectorAll("input,select").forEach(e => e.disabled = off);
     $("#n_" + name).textContent = off ? note : "";
   };
+  const shp = g("shape"), rnd = shp === "round", curved = shp !== "rect";
+  { // "What to make" has its own list for each shape; keep the choice when it exists in both
+    const sel = $("#p_part"), want = (rnd ? ROUND_PART : shp === "oval" ? OVAL_PART : RECT_PART), cur = sel.value;
+    if (sel.options.length !== want.length || [...sel.options].some((o, i) => o.value !== want[i].value)) {
+      sel.innerHTML = want.map(o => `<option value="${o.value}">${o.label}</option>`).join("");
+      sel.value = want.some(o => o.value === cur) ? cur : "frame_with_stand";
+    }
+    RECT_ONLY.forEach(n => { const r = $("#row_" + n); if (r) r.style.display = rnd ? "none" : ""; });
+    ROUND_ONLY.forEach(n => { const r = $("#row_" + n); if (r) r.style.display = rnd ? "" : "none"; });
+    ["corner_r", "gusset"].forEach(n => { const r = $("#row_" + n); if (r) r.style.display = curved ? "none" : ""; });
+    ["panel_w", "panel_h"].forEach(n => { const l = $(`#row_${n} label`); if (l) l.innerHTML = labelOf(P[n]); });
+    tabs.forEach(t => t.params.forEach(p => { const d = $(`#d_${p.name}`); if (d) d.innerHTML = convText(descOf(p) || ""); }));
+    const tips = $("#tips"); if (tips) tips.innerHTML = curved ? TIPS_ROUND.replace("the round HueForge print or laser disc", shp === "oval" ? "the oval HueForge print or laser-cut oval" : "the round HueForge print or laser disc") : TIPS_RECT;
+    const m = $("#sectionlabel"); if (m) m.textContent = curved ? "Cross-section of the bottom of the face (front face up)" : "Cross-section of the bottom rail (front face up)";
+  }
   const flat = g("profile") === "flat", tex = g("texture") !== "none", birch = /^birch/.test(g("insert_type"));
   set("profile_relief", flat, "Flat has no relief - pick another profile to use this.");
   set("outer_fillet", !flat, "Only the Flat profile uses this; the other profiles shape their own outer edge.");
   set("texture_depth", !tex, "Pick a texture first."); set("texture_scale", !tex, "Pick a texture first."); set("texture_detail", !tex, "Pick a texture first.");
   set("panel_t", g("insert_type") !== "print" && g("insert_type") !== "custom", "Set by the insert type.");
+  set("crossbar", false, ""); set("stand_in_bay", false, "");
   set("pocket_depth", g("insert_type") !== "print", "Laser panels get a pocket of thickness + 1 mm automatically (at least this deep).");
   if (birch) $("#n_pocket_depth").textContent = "";
 }
 
+const TIPS_RECT = (() => { const e = document.querySelector("#tips"); return e ? e.innerHTML : ""; })();
+const TIPS_ROUND = `
+   <li>Print exactly as exported: frame back face down. <b>No supports, no brim</b> (a brim welds the easel in).</li>
+   <li>PLA, 0.16 or 0.20 mm layers, 3 walls, 15% infill for the frame and easel. <b>Print the cross piece at 100% infill.</b></li>
+   <li>Snap the easel out of its bay (or take it off the plate), then slide it into the two dovetails on the back of the spine, from the right when you look at the back. It leans the frame back 10°.</li>
+   <li>Press the cross piece up from underneath into the notch in the bottom of the easel foot until it clicks. Pull it straight down to take it off. Its length equals the glue-pocket size across the bottom (the diameter, or the oval's length).</li>
+   <li>Slide the easel out to hang the frame on the keyhole. Glue the round HueForge print or laser disc onto the ledge with small dots of E6000 or gel CA.</li>
+   <li>Molding profiles and textures are on the front face only, so they print face-up with no supports.</li>`;
 // ---------- viewer
 let renderer, scene, camera, controls, meshObj, gridObj, panelObj, lastBounds = null, lastCenter = [0, 0], L = {};
 function initViewer() {
@@ -155,6 +203,7 @@ function setView(mode) {
   const size = lastBounds.size, r = Math.max(...size);
   let dir, target, dist;
   if (mode === "back") { dir = new THREE.Vector3(0.35, -0.9, -1.1); target = new THREE.Vector3(0, 0, size[2] / 2); dist = r * 2.1; }
+  else if (mode === "corner" && lastInfo && lastInfo.round) { const RX = lastInfo.outerD / 2 - 6, RY = (lastInfo.outerH || lastInfo.outerD) / 2 - 6; dir = new THREE.Vector3(0.55, -0.75, 0.95); target = new THREE.Vector3(-lastCenter[0] - 0.72 * RX, RY + 6 - lastCenter[1] + 0.72 * RY, lastInfo.frameH); dist = 62; }
   else if (mode === "corner") { dir = new THREE.Vector3(0.55, -0.75, 0.95); target = new THREE.Vector3(-size[0] / 2 + 14, size[1] / 2 - 14, size[2]); dist = 62; }
   else { dir = new THREE.Vector3(0.45, -1.0, 1.25); target = new THREE.Vector3(0, 0, size[2] / 2); dist = r * 2.1; }
   camera.position.copy(target).add(dir.normalize().multiplyScalar(dist)); controls.target.copy(target); controls.update();
@@ -173,23 +222,40 @@ function showMesh(m, viewFrom) {
 // optional preview of the insert (HueForge print = blue, laser panel = birch) sitting on the glue ledge
 function showPanel() {
   if (panelObj) { scene.remove(panelObj); panelObj.geometry.dispose(); panelObj = null; }
-  if (!$("#showpanel").checked || !lastInfo || !lastInfo.panel || !meshObj) return;
+  if (!$("#showpanel").checked || !lastInfo || !meshObj) return;
+  const col = new THREE.MeshStandardMaterial({ color: /^birch/.test(lastInfo.v.insert_type) ? 0xe8cf9f : 0x3f6fa8, roughness: 0.7 });
+  if (lastInfo.round && lastInfo.ell) {   // oval insert: a disc stretched into the ellipse
+    const [cx, cy, z0, w, h, t] = lastInfo.ell.split(",").map(Number), b0 = lastBounds;
+    panelObj = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, t, 160), col); panelObj.rotation.x = Math.PI / 2; panelObj.scale.set(w / 2, 1, h / 2);
+    panelObj.position.set(cx - lastCenter[0], cy - lastCenter[1], z0 + t / 2 - b0.lo[2]); scene.add(panelObj); return;
+  }
+  if (lastInfo.round) {   // round insert: a disc
+    if (!lastInfo.disc) return;
+    const [cx, cy, z0, d, t] = lastInfo.disc.split(",").map(Number), b0 = lastBounds;
+    panelObj = new THREE.Mesh(new THREE.CylinderGeometry(d / 2, d / 2, t, 128), col); panelObj.rotation.x = Math.PI / 2;
+    panelObj.position.set(cx - lastCenter[0], cy - lastCenter[1], z0 + t / 2 - b0.lo[2]); scene.add(panelObj); return;
+  }
+  if (!lastInfo.panel) return;
   const [x0, y0, z0, w, h, t] = lastInfo.panel.split(",").map(Number), b = lastBounds;
   panelObj = new THREE.Mesh(new THREE.BoxGeometry(w, h, t), new THREE.MeshStandardMaterial({ color: /^birch/.test(lastInfo.v.insert_type) ? 0xe8cf9f : 0x3f6fa8, roughness: 0.7 }));
   panelObj.position.set(x0 + w / 2 - lastCenter[0], y0 + h / 2 - lastCenter[1], z0 + t / 2 - b.lo[2]); scene.add(panelObj);
 }
 // cross-section of the frame face: slice the mesh with the plane x = x0 and draw it (y across the face, z up)
-function drawSection(m, border, unitNow) {
+function drawSection(m, border, unitNow, round) {
   const cv = $("#section"); if (!cv) return;
-  const b = meshBounds(m), x0 = (b.lo[0] + b.hi[0]) / 2 + b.size[0] * 0.28, V = m.verts, I = m.idx;
-  const ymax = border + 7, zmax = b.hi[2] + 1.5, segs = [];
+  const b = meshBounds(m), x0 = round ? 12 : (b.lo[0] + b.hi[0]) / 2 + b.size[0] * 0.28, V = m.verts, I = m.idx;
+  let ymax = border + 7; const zmax = b.hi[2] + 1.5, segs = [];
   for (let t = 0; t < I.length; t += 3) {
     const a = [I[t] * 3, I[t+1] * 3, I[t+2] * 3], pts = [];
     for (let k = 0; k < 3; k++) {
       const p = a[k], q = a[(k + 1) % 3], dx = V[q] - V[p], d0 = x0 - V[p];
       if ((V[p] - x0) * (V[q] - x0) < 0) { const f = d0 / dx; pts.push([V[p+1] + f * (V[q+1] - V[p+1]), V[p+2] + f * (V[q+2] - V[p+2])]); }
     }
-    if (pts.length === 2 && pts[0][0] < ymax && pts[1][0] < ymax) segs.push(pts);
+    if (pts.length === 2 && pts[0][0] < ymax + 1.5 && pts[1][0] < ymax + 1.5 && (!round || (pts[0][0] > -0.5 && pts[1][0] > -0.5))) segs.push(pts);
+  }
+  if (round && segs.length) {   // the cut is a little off-centre, so the circle's outer edge sits slightly above y = 0: shift it back
+    const y0 = Math.min(...segs.flat().map(p => p[0]));
+    for (const s of segs) for (const p of s) p[0] -= y0;
   }
   const W = cv.width, H = cv.height, ctx = cv.getContext("2d"), pad = 22, sc = Math.min((W - 2 * pad) / ymax, (H - 2 * pad) / zmax);
   ctx.clearRect(0, 0, W, H); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H);
@@ -202,7 +268,22 @@ function drawSection(m, border, unitNow) {
 }
 
 // ---------- engine
-let lastMesh = null, lastName = "HueForge_Frame", lastInfo = null;
+let lastMesh = null, lastName = "HueForge_Frame", lastInfo = null, lastParts = null;
+// name the bodies of a round plate like the approved print file: frame / easel_with_notch / cross_piece_matches_recess
+function namePlateParts(bodies, info) {
+  const xb = info.xbar ? info.xbar.replace("XBAR_BOX=", "").split(",").map(Number) : null;
+  const meta = bodies.map(mesh => { const b = meshBounds(mesh); return { mesh, b, area: b.size[0] * b.size[1] }; });
+  let bar = null;
+  if (xb) bar = meta.find(o => Math.abs(o.b.size[0] - xb[0]) < 0.1 && Math.abs(o.b.size[2] - xb[2]) < 0.1 && Math.abs(o.b.size[1] - xb[1]) < 0.1);
+  const rest = meta.filter(o => o !== bar).sort((p, q) => q.area - p.area);
+  const parts = [];
+  if (rest[0]) parts.push({ name: rest.length === 1 ? "frame_with_easel_in_bay_tabs" : "frame", mesh: rest[0].mesh });
+  if (rest[1]) parts.push({ name: "easel_with_notch", mesh: rest[1].mesh });
+  rest.slice(2).forEach((o, i) => parts.push({ name: "part_" + (i + 3), mesh: o.mesh }));
+  if (bar) parts.push({ name: "cross_piece_matches_recess", mesh: bar.mesh });
+  return parts;
+}
+const make3mf = () => lastParts && lastParts.length > 1 ? to3mfParts(lastMesh, lastParts, lastName) : to3mf(lastMesh, lastName);
 async function generate() {
   const btn = $("#gen"); btn.disabled = true; setStatus("Generating…", "busy");
   await new Promise(r => setTimeout(r, 30));
@@ -211,8 +292,11 @@ async function generate() {
     const t0 = performance.now();
     const o = await createOpenSCAD({ print: s => log.push(s), printErr: s => log.push(s) });
     const inst = o.getInstance();
-    inst.FS.writeFile("/in.scad", SCAD);
-    let rc; try { rc = inst.callMain(buildArgs(v, types)); } catch (e) { rc = e; }
+    const oval = v.shape === "oval", round = v.shape === "round" || oval;   // "round" = any curved frame (round or oval)
+    const names = oval ? OVAL_NAMES : round ? ROUND_NAMES : RECT_NAMES, send = {};
+    for (const k of Object.keys(v)) if (names.has(k)) send[k] = v[k];
+    inst.FS.writeFile("/in.scad", oval ? OVAL_SCAD : round ? ROUND_SCAD : SCAD);
+    let rc; try { rc = inst.callMain(buildArgs(send, types)); } catch (e) { rc = e; }
     let stl = null; try { stl = inst.FS.readFile("/out.stl"); } catch (e) {}
     const tEngine = performance.now() - t0;
     const info = parseEcho(log);
@@ -220,11 +304,13 @@ async function generate() {
     const m = cleanStl(stl); lastMesh = m;
     const b = meshBounds(m);
     const tag = (v.profile !== "flat" ? "_" + v.profile : "") + (v.texture !== "none" ? "_" + v.texture : "");
-    lastName = `HueForge_and_Laser_Frame_${v.panel_w}x${v.panel_h}mm${tag}_${v.part}`;
+    lastName = oval ? `HueForge_and_Laser_Oval_Frame_${v.panel_w}x${v.panel_h}mm${tag}_${v.part}` : round ? `HueForge_and_Laser_Round_Frame_${v.insert_d}mm${tag}_${v.part}` : `HueForge_and_Laser_Frame_${v.panel_w}x${v.panel_h}mm${tag}_${v.part}`;
+    lastParts = null;
+    if (round && v.part === "frame_with_stand") lastParts = namePlateParts(splitBodies(m), info);
     showMesh(m, $("#viewback").checked ? "back" : "front");
-    drawSection(m, v.border, unit);
+    drawSection(m, v.border, unit, round);
     const inBay = info.bay && info.bay.includes("=true");
-    lastInfo = { panel: info.panel && info.panel.replace("PANEL_BOX=", ""), size: b.size, pocket: info.pocket, inBay, v, warnings: info.warnings, tris: m.idx.length / 3, secs: (performance.now() - t0) / 1000, engine: tEngine / 1000, face: info.face };
+    lastInfo = { panel: info.panel && info.panel.replace("PANEL_BOX=", ""), size: b.size, pocket: info.pocket, inBay, v, round, oval, disc: info.disc && info.disc.replace("PANEL_DISC=", ""), ell: info.ell && info.ell.replace("PANEL_ELLIPSE=", ""), outerH: oval && info.outer ? Number(info.outer.split("x")[1]) : 0, outerD: round && info.outer ? Number(info.outer.match(/=([\d.]+)/)[1]) : 0, frameH: round && info.outer ? Number(info.outer.split("x").pop()) : 0, xbar: info.xbar && info.xbar.replace("XBAR_BOX=", "").split(",").map(Number), nParts: lastParts ? lastParts.length : 1, warnings: info.warnings, tris: m.idx.length / 3, secs: (performance.now() - t0) / 1000, engine: tEngine / 1000, face: info.face };
     showPanel(); showInfo();
     setStatus("Done - download below.", "ok");
     $("#dl_stl").disabled = $("#dl_3mf").disabled = false;
@@ -235,11 +321,17 @@ async function generate() {
 }
 function showInfo() {
   const i = lastInfo; if (!i) return;
-  const sepNote = i.v.part === "frame_with_stand" ? (i.inBay ? "Stand printed <b>in the lower bay</b> with breakaway tabs (one piece)." :
+  const sepNote = i.round && i.v.part === "frame_with_stand" ? (i.inBay ? "Easel printed <b>in the back bay</b> with breakaway tabs (one piece with the frame); the cross piece is a separate part below it." : "Easel and cross piece are separate parts on the plate, beside the frame.") : i.v.part === "frame_with_stand" ? (i.inBay ? "Stand printed <b>in the lower bay</b> with breakaway tabs (one piece)." :
     "<b>Stand did not fit in the bay at this size</b> - it is placed <b>beside</b> the frame instead (two pieces on one plate).") : "";
   let pocket = "";
-  if (i.pocket) { const m = i.pocket.match(/POCKET_MM=([\d.]+) x ([\d.]+) x ([\d.]+)/); if (m) pocket = `${fmt(+m[1])} × ${fmt(+m[2])} × ${fmt(+m[3])} deep`; }
-  $("#info").innerHTML = `<div><b>Frame size:</b> ${i.size.map(x => fmt(x).replace(/ (mm|in)$/, "")).join(" × ")} ${unit}</div>` +
+  if (i.pocket && i.oval) { const m = i.pocket.match(/POCKET_MM=([\d.]+) x ([\d.]+) x ([\d.]+)/); if (m) pocket = `oval ${fmt(+m[1])} long × ${fmt(+m[2])} high × ${fmt(+m[3])} deep`; }
+  else if (i.pocket && i.round) { const m = i.pocket.match(/POCKET_MM=([\d.]+) x [\d.]+ x ([\d.]+)/); if (m) pocket = `⌀ ${fmt(+m[1])} × ${fmt(+m[2])} deep`; }
+  else if (i.pocket) { const m = i.pocket.match(/POCKET_MM=([\d.]+) x ([\d.]+) x ([\d.]+)/); if (m) pocket = `${fmt(+m[1])} × ${fmt(+m[2])} × ${fmt(+m[3])} deep`; }
+  const inf = $("#infill"), hasBar = i.round && (i.v.part === "frame_with_stand" || i.v.part === "xbar_only") && i.xbar;
+  inf.style.display = hasBar ? "" : "none";
+  if (hasBar) inf.innerHTML = `<b>Print the cross piece at 100% infill.</b> It is ${fmt(i.xbar[0])} long, the same as ${i.oval ? "the oval glue pocket's horizontal size" : "the glue-pocket diameter"}, ${fmt(i.xbar[1])} deep and ${fmt(i.xbar[2])} tall.` +
+    (i.v.part === "frame_with_stand" ? (lastParts && lastParts.length > 1 ? ` The 3MF holds ${lastParts.length} separate objects (${lastParts.map(p => p.name).join(", ")}), so you can give the cross piece its own infill setting in the slicer.` : " In the 3MF the frame, easel and cross piece are separate solids; to set 100% infill on the cross piece alone, use \"Cross piece only\" or set it for that object in your slicer.") : "");
+  $("#info").innerHTML = (i.oval ? `<div><b>Frame:</b> oval ${fmt(i.outerD)} × ${fmt(i.outerH)} outside, ${fmt(i.frameH)} thick. <b>Plate:</b> ${i.size.map(x => fmt(x).replace(/ (mm|in)$/, "")).join(" × ")} ${unit}</div>` : i.round ? `<div><b>Frame:</b> ⌀ ${fmt(i.outerD)} outside, ${fmt(i.frameH)} thick. <b>Plate:</b> ${i.size.map(x => fmt(x).replace(/ (mm|in)$/, "")).join(" × ")} ${unit}</div>` : `<div><b>Frame size:</b> ${i.size.map(x => fmt(x).replace(/ (mm|in)$/, "")).join(" × ")} ${unit}</div>`) +
     (pocket ? `<div><b>Pocket:</b> ${pocket}</div>` : "") +
     `<div><b>Face:</b> ${i.v.profile}${i.v.texture !== "none" ? " + " + i.v.texture : ""}, ${fmt(i.v.border)} wide</div>` +
     (sepNote ? `<div>${sepNote}</div>` : "") +
@@ -251,7 +343,7 @@ function download(bytes, name, mime) {
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([bytes], { type: mime })); a.download = name;
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
-window.__hf = { generate, values, setUnit, cam: (px, py, pz, tx, ty, tz) => { camera.position.set(px, py, pz); controls.target.set(tx, ty, tz); controls.update(); }, grid: on => { gridObj.visible = !!on; }, lights: (hemi, key, x, y, z) => { L.hemi.intensity = hemi; L.key.intensity = key; L.key.position.set(x, y, z); }, bounds: () => lastBounds, get unit() { return unit; }, setView, get stl() { return lastMesh && toBinaryStl(lastMesh); }, get threemf() { return lastMesh && to3mf(lastMesh, lastName); } };
+window.__hf = { generate, values, setUnit, cam: (px, py, pz, tx, ty, tz) => { camera.position.set(px, py, pz); controls.target.set(tx, ty, tz); controls.update(); }, grid: on => { gridObj.visible = !!on; }, lights: (hemi, key, x, y, z) => { L.hemi.intensity = hemi; L.key.intensity = key; L.key.position.set(x, y, z); }, bounds: () => lastBounds, get unit() { return unit; }, setView, get stl() { return lastMesh && toBinaryStl(lastMesh); }, get threemf() { return lastMesh && make3mf(); }, get parts() { return lastParts ? lastParts.map(p => ({ name: p.name, size: meshBounds(p.mesh).size, tris: p.mesh.idx.length / 3 })) : null; } };
 
 window.addEventListener("DOMContentLoaded", async () => {
   buildForm(); initViewer();
@@ -259,8 +351,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#reset").onclick = resetForm;
   $("#u_mm").onclick = () => setUnit("mm"); $("#u_in").onclick = () => setUnit("in");
   $("#dl_stl").onclick = () => lastMesh && download(toBinaryStl(lastMesh), lastName + ".stl", "model/stl");
-  $("#dl_3mf").onclick = async () => { if (!lastMesh) return; $("#dl_3mf").disabled = true; try { download(await to3mf(lastMesh, lastName), lastName + ".3mf", "model/3mf"); } finally { $("#dl_3mf").disabled = false; } };
-  $("#dl_scad").onclick = () => download(new TextEncoder().encode(SCAD), "HueForge_and_Laser_Engraving_Frame_Customizer.scad", "text/plain");
+  $("#dl_3mf").onclick = async () => { if (!lastMesh) return; $("#dl_3mf").disabled = true; try { download(await make3mf(), lastName + ".3mf", "model/3mf"); } finally { $("#dl_3mf").disabled = false; } };
+  $("#dl_scad").onclick = () => shapeNow() === "oval" ? download(new TextEncoder().encode(OVAL_SCAD), "HueForge_and_Laser_Engraving_Oval_Frame_Customizer.scad", "text/plain") : isRound() ? download(new TextEncoder().encode(ROUND_SCAD), "HueForge_and_Laser_Engraving_Round_Frame_Customizer.scad", "text/plain") : download(new TextEncoder().encode(SCAD), "HueForge_and_Laser_Engraving_Frame_Customizer.scad", "text/plain");
   $("#viewback").onchange = () => setView($("#viewback").checked ? "back" : "front");
   $("#showpanel").onchange = showPanel;
   $("#viewcorner").onclick = () => { $("#viewback").checked = false; setView("corner"); };

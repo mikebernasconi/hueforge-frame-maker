@@ -123,22 +123,45 @@ async function zipStore(files) {
   let p = 0; for (const a of all) { out.set(a, p); p += a.length; } return out;
 }
 export async function to3mf(m, name = "HueForge_Frame", bed = [325, 320]) {
+  return to3mfParts(m, [{ name, mesh: m }], name, bed);
+}
+// several named objects (one per part), all keeping their place on the plate; one part = the classic single-object file
+export async function to3mfParts(m, parts, name = "HueForge_Frame", bed = [325, 320]) {
   const b = meshBounds(m), tx = bed[0] / 2 - (b.lo[0] + b.hi[0]) / 2, ty = bed[1] / 2 - (b.lo[1] + b.hi[1]) / 2, tz = -b.lo[2];
-  const vs = []; for (let i = 0; i < m.verts.length; i += 3) vs.push(`<vertex x="${m.verts[i].toFixed(4)}" y="${m.verts[i+1].toFixed(4)}" z="${m.verts[i+2].toFixed(4)}"/>`);
-  const ts = []; for (let i = 0; i < m.idx.length; i += 3) ts.push(`<triangle v1="${m.idx[i]}" v2="${m.idx[i+1]}" v3="${m.idx[i+2]}"/>`);
+  const objs = [], items = [];
+  parts.forEach((pt, k) => {
+    const mm = pt.mesh, id = k + 1;
+    const vs = []; for (let i = 0; i < mm.verts.length; i += 3) vs.push(`<vertex x="${mm.verts[i].toFixed(4)}" y="${mm.verts[i+1].toFixed(4)}" z="${mm.verts[i+2].toFixed(4)}"/>`);
+    const ts = []; for (let i = 0; i < mm.idx.length; i += 3) ts.push(`<triangle v1="${mm.idx[i]}" v2="${mm.idx[i+1]}" v3="${mm.idx[i+2]}"/>`);
+    objs.push(`<object id="${id}" name="${pt.name}" type="model"><mesh><vertices>${vs.join("")}</vertices><triangles>${ts.join("")}</triangles></mesh></object>`);
+    items.push(`<item objectid="${id}" transform="1 0 0 0 1 0 0 0 1 ${tx.toFixed(3)} ${ty.toFixed(3)} ${tz.toFixed(3)}"/>`);
+  });
   const model = `<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">` +
     `<metadata name="Title">${name}</metadata><metadata name="Application">HueForge and Laser Engraving Frame Creator</metadata><metadata name="Designer">Michael Bernasconi</metadata>` +
-    `<resources><object id="1" name="${name}" type="model"><mesh><vertices>${vs.join("")}</vertices><triangles>${ts.join("")}</triangles></mesh></object></resources>` +
-    `<build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 ${tx.toFixed(3)} ${ty.toFixed(3)} ${tz.toFixed(3)}"/></build></model>`;
+    `<resources>${objs.join("")}</resources><build>${items.join("")}</build></model>`;
   return await zipStore([
     ["[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>`],
     ["_rels/.rels", `<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>`],
     ["3D/3dmodel.model", model]]);
 }
 
+// split a welded mesh into its connected bodies (used to write the round plate as separate 3MF objects)
+export function splitBodies(m) {
+  const nv = m.verts.length / 3, par = new Int32Array(nv).map((_, i) => i);
+  const find = a => { while (par[a] !== a) { par[a] = par[par[a]]; a = par[a]; } return a; };
+  for (let i = 0; i < m.idx.length; i += 3) { const a = find(m.idx[i]), b = find(m.idx[i+1]), d = find(m.idx[i+2]); par[b] = a; par[d] = a; }
+  const groups = new Map();
+  for (let i = 0; i < m.idx.length; i += 3) { const r = find(m.idx[i]); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(i); }
+  return [...groups.values()].map(tris => {
+    const remap = new Map(), verts = [], idx = [];
+    for (const t of tris) for (let k = 0; k < 3; k++) { const v = m.idx[t + k]; let id = remap.get(v); if (id === undefined) { id = verts.length / 3; remap.set(v, id); verts.push(m.verts[3*v], m.verts[3*v+1], m.verts[3*v+2]); } idx.push(id); }
+    return { verts: new Float32Array(verts), idx: new Uint32Array(idx) };
+  });
+}
+
 export function parseEcho(log) {
   const get = k => { const l = log.find(s => s.includes(k)); return l ? l.replace(/^ECHO:\s*"?/, "").replace(/"$/, "") : null; };
   return { outer: get("FRAME_OUTER_MM="), pocket: get("POCKET_MM="), bay: get("STAND_IN_BAY="), balance: get("BALANCE:"),
-           stand: get("STAND: "), face: get("FACE: "), panel: get("PANEL_BOX="), warnings: log.filter(s => /WARNING|NOTE:/.test(s)).map(s => s.replace(/^ECHO:\s*"?/, "").replace(/"$/, "")),
+           stand: get("STAND: "), face: get("FACE: "), panel: get("PANEL_BOX="), disc: get("PANEL_DISC="), ell: get("PANEL_ELLIPSE="), xbar: get("XBAR_BOX="),  warnings: log.filter(s => /WARNING|NOTE:/.test(s)).map(s => s.replace(/^ECHO:\s*"?/, "").replace(/"$/, "")),
            errors: log.filter(s => /^ERROR|Parser error/.test(s)) };
 }

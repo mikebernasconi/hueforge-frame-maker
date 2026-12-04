@@ -6,6 +6,11 @@ Design by Michael Bernasconi. A floating frame with a flat bottom and an open ba
 It can be a **HueForge print** or a **laser-engraved panel** (for example 3 mm Baltic birch). A stand slides into two
 dovetails and leans the frame back 10°. The stand is printed in the frame's lower bay and snaps off on breakaway tabs.
 
+**New: Rectangle, Round and Oval**
+* **Frame shape** at the top of the settings: Rectangle, Round or Oval. The default is Rectangle, and the rectangular frame is unchanged from v4.
+* **Round** takes one insert diameter. It comes with an easel and a separate cross piece that snaps into a notch in the bottom of the easel. The cross piece is the same length as the diameter of the glue pocket. Print the cross piece at 100% infill.
+* **Oval** takes an oval length (the horizontal size, side to side) and an oval height (the vertical size, top to bottom). It uses the same easel and snap-in cross piece. The cross piece length matches the horizontal size of the oval glue pocket.
+
 **New in v4**
 * Renamed *HueForge and Laser Engraving Frame Creator*.
 * **Insert type**: HueForge print, 3 mm Baltic birch, 6 mm Baltic birch, or any other thickness. The glue pocket follows the insert.
@@ -21,13 +26,15 @@ dovetails and leans the frame back 10°. The stand is printed in the frame's low
 | --- | --- |
 | [`index.html`](index.html) | **The web app** served by GitHub Pages. One self-contained file (about 4 MB). Enter width and height, click Generate, then download a 3MF or STL. |
 | [`HueForge_and_Laser_Engraving_Frame_Creator.html`](HueForge_and_Laser_Engraving_Frame_Creator.html) | The same app, for downloading and opening offline. Double-click it; it works with no install and no internet. |
-| [`HueForge_and_Laser_Engraving_Frame_Customizer.scad`](HueForge_and_Laser_Engraving_Frame_Customizer.scad) | The same design as one OpenSCAD file, for the OpenSCAD Customizer and MakerWorld's Parametric Model Maker |
+| [`HueForge_and_Laser_Engraving_Frame_Customizer.scad`](HueForge_and_Laser_Engraving_Frame_Customizer.scad) | The rectangular frame as one OpenSCAD file, for the OpenSCAD Customizer and MakerWorld's Parametric Model Maker |
+| [`HueForge_and_Laser_Engraving_Round_Frame_Customizer.scad`](HueForge_and_Laser_Engraving_Round_Frame_Customizer.scad) | The round frame, same idea, one OpenSCAD file |
+| [`HueForge_and_Laser_Engraving_Oval_Frame_Customizer.scad`](HueForge_and_Laser_Engraving_Oval_Frame_Customizer.scad) | The oval frame, same idea, one OpenSCAD file |
 | `src/` | Source for rebuilding the HTML (see `src/BUILD.md`) |
 
 ## Using the web app
 1. Open the live app, or double-click `HueForge_and_Laser_Engraving_Frame_Creator.html`. It works in Chrome, Edge, Firefox and Safari with no internet.
 2. Pick **mm** or **in** with the *Units* switch at the top of the settings panel.
-3. Enter your insert's **width and height** (the size set in HueForge, or the size of the laser-cut panel). Choose the *Insert type*.
+3. Pick **Frame shape**: Rectangle, Round or Oval. Rectangle takes **width and height**. Round takes the **insert diameter**. Oval takes **oval length (horizontal)** and **oval height (vertical)**. Choose the *Insert type*.
 4. Under *Frame style* pick a **molding profile**, the **face width**, and a **texture** and its depth.
 5. Click **Generate**. Plain profiles take under a second. Textures take 3 to 25 s depending on size and texture (Fine detail is slower, Draft is faster).
 6. Click **Download 3MF** (best for Bambu Studio) or **Download STL**.
