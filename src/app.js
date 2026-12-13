@@ -65,7 +65,8 @@ const NICE = { shape: "Frame shape", insert_d: "Insert diameter", panel_w: "Inse
   texture_scale: "Texture feature size", texture_detail: "Texture detail", clearance: "Clearance per side", pocket_depth: "Glue pocket depth",
   ledge_w: "Glue ledge width", outer_fillet: "Outer edge fillet (Flat only)", corner_r: "Outer corner radius", gusset: "Back corner gussets",
   stand_cl: "Stand clearance per side", stand_lean: "Stand lean (deg)", bay_gap: "Bay gap", tab_t: "Tab thickness", tab_w: "Tab width", tab_neck: "Tab neck width",
-  stand_t: "Stand thickness", stand_reach: "Stand foot reach (0 = auto)" };
+  stand_t: "Stand thickness", stand_reach: "Stand foot reach (0 = auto)",
+  image_fit: "How the image runs", image_repeats: "Number of repeats", image_mirror: "Mirror every other repeat (seamless)", image_invert: "Invert (light = deep)", image_contrast: "Image contrast" };
 const labelOf = p => { const l = (shapeNow() === "oval" && OVAL_LABEL[p.name]) || NICE[p.name] || p.name.replace(/_/g, " "); return isLen(p.name) ? `${l} (<span class="u">${unit}</span>)` : l; };
 function buildForm() {
   const host = $("#params");
@@ -92,6 +93,7 @@ function buildForm() {
     }
     if (p.control === "select" || p.type === "bool") n.onchange = updateDeps;
   }));
+  setupImageBox();
   applyUnits(null); updateDeps();
 }
 const isRound = () => { const e = $("#p_shape"); return !!e && e.value === "round"; };
@@ -167,6 +169,14 @@ function updateDeps() {
   set("profile_relief", flat, "Flat has no relief - pick another profile to use this.");
   set("outer_fillet", !flat, "Only the Flat profile uses this; the other profiles shape their own outer edge.");
   set("texture_depth", !tex, "Pick a texture first."); set("texture_scale", !tex, "Pick a texture first."); set("texture_detail", !tex, "Pick a texture first.");
+  { // v6: the image texture has its own section, shown only when it is picked
+    const isImg = g("texture") === "image", sec = $("#row_image_fit") && $("#row_image_fit").closest("details");
+    if (sec) { sec.style.display = isImg ? "" : "none"; if (isImg && !sec.dataset.opened) { sec.open = true; sec.dataset.opened = "1"; } }
+    if (isImg) set("texture_scale", true, "Not used by the image texture: the image fills the face width (use the repeats setting to stretch it).");
+    if (g("texture") === "greek") set("texture_scale", true, "Not used by the Greek key: it always fills the face width.");
+    set("image_repeats", g("image_fit") !== "count", "Only used with \"Number of repeats\".");
+    if (isImg) drawImgPreview();
+  }
   set("panel_t", g("insert_type") !== "print" && g("insert_type") !== "custom", "Set by the insert type.");
   set("crossbar", false, ""); set("stand_in_bay", false, "");
   set("pocket_depth", g("insert_type") !== "print", "Laser panels get a pocket of thickness + 1 mm automatically (at least this deep).");
@@ -267,6 +277,79 @@ function drawSection(m, border, unitNow, round) {
   ctx.stroke(); ctx.fillStyle = "#8a7e70"; ctx.fillText("outer edge", pad, 12); ctx.fillText("art side →", W - 62, 12);
 }
 
+// ---------- v6: custom image texture (decoded in the browser, never uploaded anywhere)
+// The picture is turned into a small grayscale grid (rows across the face, columns along one repeat) and written into
+// the .scad as image_data = [[...]] before OpenSCAD runs. Dark = deep cut, white = untouched face.
+let imgSrc = null, imgName = "";
+const clampN = (x, a, b) => Math.max(a, Math.min(b, x));
+function faceWidthEst(v) { return Math.max(1, Number(v.border) + 0.03 - 1.6); }          // textured band across the face (mm), roughly
+function ringLenEst(v) {                                                                // length used for "once" / "count"
+  const b = Number(v.border);
+  if (v.shape === "round") return Math.PI * (Number(v.insert_d) + b);
+  if (v.shape === "oval") { const a = (Number(v.panel_w) + b) / 2, c = (Number(v.panel_h) + b) / 2; return Math.PI * (3 * (a + c) - Math.sqrt((3 * a + c) * (a + 3 * c))); }
+  return Math.max(Number(v.panel_w), Number(v.panel_h)) + 2 * b;                        // rectangle: the longer side
+}
+function imageGrid(v) {
+  if (!imgSrc) return null;
+  const wl = faceWidthEst(v), asp = imgSrc.width / imgSrc.height;
+  const R = clampN(Math.round(wl / 0.33), 6, Math.min(64, imgSrc.height));   // about one sample per 0.33 mm (the mesh is sampled the same way)
+  let C;
+  if (v.image_fit === "tile") C = Math.round(R * asp);
+  else { const n = v.image_fit === "once" ? 1 : Math.max(1, Number(v.image_repeats)); C = Math.round(ringLenEst(v) / n / 0.33); }
+  C = clampN(C, 4, Math.min(512, Math.max(4, imgSrc.width)));
+  // shrink in halves for a clean average, then to C x R
+  let src = imgSrc;
+  while (src.width / 2 > C * 2 && src.height / 2 > R * 2) { const h = document.createElement("canvas"); h.width = Math.round(src.width / 2); h.height = Math.round(src.height / 2); const hc = h.getContext("2d"); hc.imageSmoothingQuality = "high"; hc.drawImage(src, 0, 0, h.width, h.height); src = h; }
+  const cv = document.createElement("canvas"); cv.width = C; cv.height = R; const cx = cv.getContext("2d");
+  cx.fillStyle = "#fff"; cx.fillRect(0, 0, C, R); cx.imageSmoothingQuality = "high"; cx.drawImage(src, 0, 0, C, R);
+  { const b = document.createElement("canvas"); b.width = C; b.height = R; const bc = b.getContext("2d"); bc.filter = "blur(0.45px)"; bc.drawImage(cv, 0, 0); cx.drawImage(b, 0, 0); }   // softens stair steps on hard edges
+  const px = cx.getImageData(0, 0, C, R).data, data = new Uint8Array(C * R);
+  for (let i = 0; i < C * R; i++) data[i] = Math.round(0.299 * px[4 * i] + 0.587 * px[4 * i + 1] + 0.114 * px[4 * i + 2]);
+  return { R, C, data };
+}
+function scadFor(v) {
+  const base = v.shape === "oval" ? OVAL_SCAD : v.shape === "round" ? ROUND_SCAD : SCAD;
+  if (v.texture !== "image" || !imgSrc) return base;
+  const g = imageGrid(v), rows = [];
+  for (let j = 0; j < g.R; j++) rows.push("[" + Array.from(g.data.subarray(j * g.C, (j + 1) * g.C)).join(",") + "]");
+  return base.replace(/^image_data = .*;$/m, () => "image_data = [" + rows.join(",") + "];   // " + (imgName || "uploaded image").replace(/[^\w .-]/g, "_") + ", " + g.C + " x " + g.R);
+}
+function drawImgPreview() {
+  const cv = $("#imgprev"), info = $("#imginfo"); if (!cv) return;
+  const v = values(), ctx = cv.getContext("2d"); ctx.clearRect(0, 0, cv.width, cv.height);
+  if (!imgSrc) { info.textContent = "No image yet - the built-in leafy vine sample is used until you pick one."; cv.style.display = "none"; return; }
+  const g = imageGrid(v); cv.style.display = "";
+  const tiles = v.image_fit === "tile" ? 4 : 2, W = cv.width, H = Math.round(W / (g.C * tiles / g.R)); cv.height = clampN(H, 24, 140);
+  const im = ctx.createImageData(g.C * tiles, g.R), con = Number(v.image_contrast) || 1;
+  for (let t = 0; t < tiles; t++) for (let j = 0; j < g.R; j++) for (let i = 0; i < g.C; i++) {
+    const ii = v.image_mirror && t % 2 ? g.C - 1 - i : i;
+    let x = clampN((g.data[j * g.C + ii] / 255 - 0.5) * con + 0.5, 0, 1); if (v.image_invert) x = 1 - x;   // shown as the depth: dark = deep
+    const o = 4 * (j * g.C * tiles + t * g.C + i); im.data[o] = im.data[o + 1] = im.data[o + 2] = Math.round(x * 255); im.data[o + 3] = 255;
+  }
+  const tmp = document.createElement("canvas"); tmp.width = g.C * tiles; tmp.height = g.R; tmp.getContext("2d").putImageData(im, 0, 0);
+  ctx.imageSmoothingEnabled = false; ctx.drawImage(tmp, 0, 0, cv.width, cv.height);
+  info.textContent = imgName + ": " + g.C + " x " + g.R + " samples per repeat (" + tiles + " repeats shown, top = outer edge of the frame). Dark = deepest cut.";
+}
+async function setImageFromDataURL(url, name) {
+  const im = new Image(); im.src = url; await im.decode();
+  const s = Math.min(1, 1024 / Math.max(im.naturalWidth, im.naturalHeight)), cv = document.createElement("canvas");
+  cv.width = Math.max(1, Math.round(im.naturalWidth * s)); cv.height = Math.max(1, Math.round(im.naturalHeight * s));
+  const c = cv.getContext("2d"); c.fillStyle = "#fff"; c.fillRect(0, 0, cv.width, cv.height); c.imageSmoothingQuality = "high"; c.drawImage(im, 0, 0, cv.width, cv.height);
+  imgSrc = cv; imgName = name || "image"; drawImgPreview();
+}
+function setupImageBox() {
+  const row = $("#row_image_fit"); if (!row) return;
+  const box = document.createElement("div"); box.className = "row"; box.id = "imgbox";
+  box.innerHTML = '<label for="imgfile">Your image (PNG or JPG)</label><div class="ctl"><input type="file" id="imgfile" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"></div>' +
+    '<div class="desc">The picture is used in grayscale: <b>dark = deeper cut</b>, white = untouched face. Its top goes to the outer edge of the frame. Simple, high-contrast patterns (vines, knots, borders) work best. It stays in your browser.</div>' +
+    '<canvas id="imgprev" width="330" height="60" style="width:100%;max-width:330px;border:1px solid #e2dbd0;border-radius:6px;image-rendering:pixelated;margin-top:6px"></canvas><div class="small" id="imginfo"></div>';
+  row.parentNode.insertBefore(box, row);
+  $("#imgfile").onchange = async e => { const f = e.target.files && e.target.files[0]; if (!f) return;
+    const url = URL.createObjectURL(f); try { await setImageFromDataURL(url, f.name); } catch (err) { setStatus("Could not read that image: " + err.message, "err"); } finally { URL.revokeObjectURL(url); } };
+  ["image_contrast", "image_repeats", "border", "insert_d", "panel_w", "panel_h"].forEach(n => { const a = $("#p_" + n), b = $("#r_" + n); [a, b].forEach(el => el && el.addEventListener("input", drawImgPreview)); });
+  ["image_invert", "image_mirror", "image_fit", "shape"].forEach(n => { const a = $("#p_" + n); if (a) a.addEventListener("change", drawImgPreview); });
+}
+
 // ---------- engine
 let lastMesh = null, lastName = "HueForge_Frame", lastInfo = null, lastParts = null;
 // name the bodies of a round plate like the approved print file: frame / easel_with_notch / cross_piece_matches_recess
@@ -295,7 +378,8 @@ async function generate() {
     const oval = v.shape === "oval", round = v.shape === "round" || oval;   // "round" = any curved frame (round or oval)
     const names = oval ? OVAL_NAMES : round ? ROUND_NAMES : RECT_NAMES, send = {};
     for (const k of Object.keys(v)) if (names.has(k)) send[k] = v[k];
-    inst.FS.writeFile("/in.scad", oval ? OVAL_SCAD : round ? ROUND_SCAD : SCAD);
+    const scadText = scadFor(v);
+    inst.FS.writeFile("/in.scad", scadText);
     let rc; try { rc = inst.callMain(buildArgs(send, types)); } catch (e) { rc = e; }
     let stl = null; try { stl = inst.FS.readFile("/out.stl"); } catch (e) {}
     const tEngine = performance.now() - t0;
@@ -343,7 +427,7 @@ function download(bytes, name, mime) {
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([bytes], { type: mime })); a.download = name;
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
-window.__hf = { generate, values, setUnit, cam: (px, py, pz, tx, ty, tz) => { camera.position.set(px, py, pz); controls.target.set(tx, ty, tz); controls.update(); }, grid: on => { gridObj.visible = !!on; }, lights: (hemi, key, x, y, z) => { L.hemi.intensity = hemi; L.key.intensity = key; L.key.position.set(x, y, z); }, bounds: () => lastBounds, get unit() { return unit; }, setView, get stl() { return lastMesh && toBinaryStl(lastMesh); }, get threemf() { return lastMesh && make3mf(); }, get parts() { return lastParts ? lastParts.map(p => ({ name: p.name, size: meshBounds(p.mesh).size, tris: p.mesh.idx.length / 3 })) : null; } };
+window.__hf = { generate, values, imageGrid: () => { const g = imageGrid(values()); return g && { R: g.R, C: g.C }; }, setImageFromDataURL, setUnit, cam: (px, py, pz, tx, ty, tz) => { camera.position.set(px, py, pz); controls.target.set(tx, ty, tz); controls.update(); }, grid: on => { gridObj.visible = !!on; }, lights: (hemi, key, x, y, z) => { L.hemi.intensity = hemi; L.key.intensity = key; L.key.position.set(x, y, z); }, bounds: () => lastBounds, get unit() { return unit; }, setView, get stl() { return lastMesh && toBinaryStl(lastMesh); }, get threemf() { return lastMesh && make3mf(); }, get parts() { return lastParts ? lastParts.map(p => ({ name: p.name, size: meshBounds(p.mesh).size, tris: p.mesh.idx.length / 3 })) : null; } };
 
 window.addEventListener("DOMContentLoaded", async () => {
   buildForm(); initViewer();
@@ -352,7 +436,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#u_mm").onclick = () => setUnit("mm"); $("#u_in").onclick = () => setUnit("in");
   $("#dl_stl").onclick = () => lastMesh && download(toBinaryStl(lastMesh), lastName + ".stl", "model/stl");
   $("#dl_3mf").onclick = async () => { if (!lastMesh) return; $("#dl_3mf").disabled = true; try { download(await make3mf(), lastName + ".3mf", "model/3mf"); } finally { $("#dl_3mf").disabled = false; } };
-  $("#dl_scad").onclick = () => shapeNow() === "oval" ? download(new TextEncoder().encode(OVAL_SCAD), "HueForge_and_Laser_Engraving_Oval_Frame_Customizer.scad", "text/plain") : isRound() ? download(new TextEncoder().encode(ROUND_SCAD), "HueForge_and_Laser_Engraving_Round_Frame_Customizer.scad", "text/plain") : download(new TextEncoder().encode(SCAD), "HueForge_and_Laser_Engraving_Frame_Customizer.scad", "text/plain");
+  $("#dl_scad").onclick = () => { const v = values(), t = new TextEncoder().encode(scadFor(v));   // with an uploaded image texture the .scad carries the image too
+    shapeNow() === "oval" ? download(t, "HueForge_and_Laser_Engraving_Oval_Frame_Customizer.scad", "text/plain") : isRound() ? download(t, "HueForge_and_Laser_Engraving_Round_Frame_Customizer.scad", "text/plain") : download(t, "HueForge_and_Laser_Engraving_Frame_Customizer.scad", "text/plain"); };
   $("#viewback").onchange = () => setView($("#viewback").checked ? "back" : "front");
   $("#showpanel").onchange = showPanel;
   $("#viewcorner").onclick = () => { $("#viewback").checked = false; setView("corner"); };
