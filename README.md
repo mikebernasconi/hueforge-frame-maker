@@ -11,6 +11,30 @@ dovetails and leans the frame back 10°. The stand is printed in the frame's low
 * **Round** takes one insert diameter. It comes with an easel and a separate cross piece that snaps into a notch in the bottom of the easel. The cross piece is the same length as the diameter of the glue pocket. Print the cross piece at 100% infill.
 * **Oval** takes an oval length (the horizontal size, side to side) and an oval height (the vertical size, top to bottom). It uses the same easel and snap-in cross piece. The cross piece length matches the horizontal size of the oval glue pocket.
 
+**New in v6**
+* **10 new face textures** in the *Texture* menu, on Rectangle, Round and Oval: Basket weave, Herringbone, Honeycomb / hex, Fish scales,
+  Beaded / pearl, Bamboo, Waves, Crosshatch, Greek key, Sunburst rays.
+  They follow the same rules as the earlier textures: cut into the face, never above it, 0.2 to 1 mm deep, a clean lip next to the art
+  and at the outer edge, and printed face-up with no supports. On round and oval frames each pattern fits a whole number of repeats
+  around the ring, so there is no seam. Bamboo is the subtlest; try it at a deeper setting.
+* **Custom image**: pick *Custom image (upload in the app)* as the texture and choose a PNG or JPG (WebP, GIF and BMP also work).
+  The picture is turned into grayscale, where dark parts cut deep and white parts are left alone. It stays in your browser and is
+  never uploaded anywhere. *Download .scad* includes the image, so the downloaded Customizer file keeps your picture.
+  * **Your image**: the top of the picture goes toward the outer edge of the frame.
+  * **Preview**: shows a few repeats of the grayscale picture as it will be cut.
+  * **How the image runs**: *Tile at the image's own proportions* (default), *Once around* (stretched once around a round or oval
+    frame, once per side on a rectangle), or *Number of repeats*.
+  * **Number of repeats**: around a round or oval frame, or along the longer side of a rectangle (only with "Number of repeats").
+  * **Mirror every other repeat**: on by default, so repeats always meet without a seam, even if the left and right edges of the
+    picture don't match.
+  * **Invert**: light areas cut deepest. **Image contrast**: 0.5 to 3.
+  * *Texture depth* and *Texture detail* work as for the other textures. *Feature size* is not used.
+  * Limits: simple, high-contrast patterns work best, like vines, braids and scrollwork. Photos and fine detail get lost, because
+    the face is only a few mm wide and the picture is sampled about every 0.33 mm. On a narrow 4 mm face there is very little room;
+    use a face 10 mm or wider. If no image is picked, a small built-in leafy vine sample is used.
+* The OpenSCAD Customizer files have the new textures and an *Image texture* tab with the same image settings. In those files
+  *Custom image* uses the built-in vine sample; use the web app to cut your own picture.
+
 **New in v4**
 * Renamed *HueForge and Laser Engraving Frame Creator*.
 * **Insert type**: HueForge print, 3 mm Baltic birch, 6 mm Baltic birch, or any other thickness. The glue pocket follows the insert.
